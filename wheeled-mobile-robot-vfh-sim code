@@ -1,0 +1,96 @@
+% WMR_KINEMATICS_SIM.M — Stage 1: Differential-Drive Forward & Inverse
+Kinematics
+(23802009)
+clear; clc;
+% Group: Prabhav Aggarwal (23802010), Sparsh Tyagi (23802012), Siddharth Dubey
+r = 0.0325; % Wheel radius [m] (65 mm diameter)
+L = 0.220; % Track width between drive wheels [m]
+dt = 0.02; % 50 Hz sample period [s]
+t = 0:dt:16.0;
+% Reference chassis linear and angular velocity profile (S-curve)
+v_ref = 0.35 * ones(size(t));
+w_ref = 0.55 * sin(2*pi*t/16.0) + 0.20 * sin(4*pi*t/16.0);
+% Inverse Kinematics: wheel angular velocity commands [rad/s]
+wR = (v_ref + 0.5 * L * w_ref) / r;
+wL = (v_ref - 0.5 * L * w_ref) / r;
+% Forward Kinematics integration in global frame {W}
+x = zeros(size(t));
+y = zeros(size(t));
+theta = zeros(size(t));
+for k = 2:length(t)
+v_k = 0.5 * r * (wR(k-1) + wL(k-1));
+w_k = (r / L) * (wR(k-1) - wL(k-1));
+x(k) = x(k-1) + v_k * cos(theta(k-1)) * dt;
+y(k) = y(k-1) + v_k * sin(theta(k-1)) * dt;
+theta(k) = theta(k-1) + w_k * dt;
+end
+fprintf('Path length: %.3f m | End pose: (%.3f, %.3f) m\n', ...
+sum(hypot(diff(x), diff(y))), x(end), y(end))
+% WMR_MOTOR_PID.M — Stage 2: Closed-Loop 12V DC Geared Motor PID Speed Control
+clear; clc;
+Ra = 2.4; La = 0.004; Kt = 0.085; Ke = 0.085; Jm = 0.0022; bm = 0.0035;
+Kp = 1.1; Ki = 8.5; Kd = 0.015; Vmax = 12.0;
+dt = 0.001; t = 0:dt:4.5; w_ref = 10.0;
+omega = zeros(size(t));
+curr = zeros(size(t));
+u_log = zeros(size(t));
+integ = 0; prev_e = 0;
+for k = 2:length(t)
+e = w_ref - omega(k-1);
+integ = max(min(integ + e * dt, 50), -50); % Integrator anti-windup
+deriv = (e - prev_e) / dt;
+prev_e = e;
+u = max(min(Kp * e + Ki * integ + Kd * deriv, Vmax), -Vmax);
+u_log(k) = u;
+tau_L = 0.08 * (t(k) >= 2.5); % Step load disturbance
+at 2.5 s
+di = (u - Ra * curr(k-1) - Ke * omega(k-1)) / La;
+dw = (Kt * curr(k-1) - bm * omega(k-1) - tau_L) / Jm;
+curr(k) = curr(k-1) + di * dt;
+omega(k) = omega(k-1) + dw * dt;
+end
+fprintf('Tuned PID Final Speed: %.3f rad/s | Peak Current: %.3f A\n', ...
+omega(end), max(curr));
+42
+Listing C.3: Vector Field Histogram (VFH) Steering Routine (wmr_vfh_navigator.m)
+% WMR_VFH_NAVIGATOR.M — Stage 4: Polar Obstacle Density & Steering Selection
+function [v_cmd, w_cmd, best_steer] = wmr_vfh_step(ranges, sector_ang,
+rel_target, dist_goal)
+max_r = 2.40; safety_r = 0.30; eff_r = 0.16 + safety_r;
+N = length(sector_ang);
+H = zeros(1, N);
+for i = 1:N
+d = ranges(i);
+if d < min(max_r, dist_goal + 0.35)
+mag = ((max_r - d) / max_r)^2;
+enlarge = asin(min(0.95, eff_r / max(d, eff_r + 0.02)));
+span = max(1, ceil(enlarge / (2*pi/N)));
+for off = -span:span
+idx = mod(i - 1 + off, N) + 1;
+H(idx) = H(idx) + mag * (1 - 0.20 * abs(off) / (span + 1));
+end
+end
+end
+free = H < 0.32;
+best_steer = rel_target;
+best_cost = inf;
+for i = 1:N
+if free(i)
+cand = sector_ang(i);
+adiff = abs(wrapToPi(cand - rel_target));
+cost = adiff + 0.18 * abs(cand) + 0.35 * H(i);
+if cost < best_cost
+best_cost = cost;
+best_steer = cand;
+end
+end
+end
+min_front = min(ranges(abs(sector_ang) <= deg2rad(45)));
+if min_front < safety_r
+v_cmd = 0.05;
+w_cmd = max(min(2.0 * sign(best_steer), 1.8), -1.8);
+else
+v_cmd = 0.40 * max(min(1 - 0.50 * abs(best_steer) / pi, 1.0), 0.28);
+w_cmd = max(min(2.0 * best_steer, 1.6), -1.6);
+end
+end
